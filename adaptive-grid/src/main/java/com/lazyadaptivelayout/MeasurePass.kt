@@ -4,7 +4,6 @@ import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import com.lazyadaptivelayout.layout.invalidatePositionCache
-import com.lazyadaptivelayout.layout.invalidatePositionCacheIfHeightsChanged
 import com.lazyadaptivelayout.layout.measureFlattenedGrid
 import com.lazyadaptivelayout.model.GridItemConfig
 import com.lazyadaptivelayout.model.ItemPosition
@@ -70,44 +69,15 @@ internal class MeasurePassResult(
     val measuredEnd: Int,
 )
 
-/**
- * The item range to measure around the scroll position: from [bufferSize] items before [firstItemIndex]
- * to well past the last item measured so far, so that content scrolled into view is already measured.
- */
-internal fun calculateMeasureRange(
-    firstItemIndex: Int,
-    itemCount: Int,
-    bufferSize: Int,
-    viewportHeight: Int,
-    lastMeasuredIndex: Int = -1,
-): IntRange {
-    if (itemCount == 0) return IntRange.EMPTY
-
-    val start = maxOf(0, firstItemIndex - bufferSize)
-
-    val estimatedItemsForViewport = (viewportHeight / 100).coerceAtLeast(20)
-    val forwardBuffer = maxOf(
-        bufferSize * 10,
-        estimatedItemsForViewport * 3,
-    )
-
-    val endFromFirst = firstItemIndex + forwardBuffer
-    val endFromLast = if (lastMeasuredIndex >= 0) {
-        lastMeasuredIndex + forwardBuffer
-    } else {
-        endFromFirst
-    }
-    val end = minOf(itemCount - 1, maxOf(endFromFirst, endFromLast))
-
-    return start..end
-}
+// Start small when positions are unknown. Short rows and empty blocks may require more batches.
+private const val INITIAL_BATCH_SIZE = 10
 
 /**
  * One measure pass over the grid.
  *
  * Every item from 0 to the end of the window is visited, so positions are right even when the scroll
  * anchor is far past what was measured before (a restored position, or a scroll to an item). Items in the
- * window ([calculateMeasureRange]) are measured fresh and keep their placeables; items before it keep
+ * window are measured fresh and keep their placeables; items before it keep
  * their cached height and are only measured, once, when they have none yet.
  */
 internal fun <T> measureWindow(
@@ -116,6 +86,7 @@ internal fun <T> measureWindow(
     heightCache: MeasuredHeightCache,
     previousPositions: List<ItemPosition>,
     anchorIndex: Int,
+    anchorScrollOffset: Int,
     constraints: Constraints,
     density: Density,
     bufferSize: Int,
@@ -128,33 +99,51 @@ internal fun <T> measureWindow(
     }
     val lastIndex = itemCount - 1
 
-    if (heightCache.syncWith(enrichedItems)) invalidatePositionCache()
-
-    val lastMeasuredIndex = previousPositions.indexOfLast { it.height > 0 }
-    val rangeStartIndex = if (lastMeasuredIndex >= 0) minOf(anchorIndex, lastMeasuredIndex) else anchorIndex
-    val window = calculateMeasureRange(
-        firstItemIndex = rangeStartIndex,
-        itemCount = itemCount,
-        bufferSize = bufferSize,
-        viewportHeight = constraints.maxHeight,
-        lastMeasuredIndex = lastMeasuredIndex,
-    )
-    val visitedEnd = minOf(lastIndex, window.last + bufferSize)
+    val changed = heightCache.syncWith(enrichedItems)
+    // During a drag the anchor can stay at index zero while its pixel offset grows.
+    // Reuse heights above the viewport, but keep intersecting cells in tall staggered rows.
+    val anchor = previousPositions.getOrNull(anchorIndex)
+    val first = if (changed || anchor == null || (anchorIndex > 0 && anchor.height == 0)) {
+        anchorIndex
+    } else {
+        // Keep a viewport at the known end for scroll-back after an overshoot.
+        val knownEnd = previousPositions.maxOf { it.y + it.height }
+        val top = minOf(anchor.y + anchorScrollOffset, knownEnd - constraints.maxHeight)
+        previousPositions.indexOfFirst { it.height > 0 && it.y + it.height >= top }
+            .takeIf { it >= 0 } ?: anchorIndex
+    }
+    val freshStart = (first - bufferSize).coerceAtLeast(0)
+    var batchSize = INITIAL_BATCH_SIZE
+    var batchEnd = maxOf(anchorIndex, first) + batchSize - 1 + bufferSize
+    var positions: List<ItemPosition> = emptyList()
+    var visitedEnd = lastIndex
 
     val (placeables, itemHeights, heightChanges) = measureGridItems(
         layoutProvider = layoutProvider,
         enrichedItems = enrichedItems,
-        visibleRange = 0..visitedEnd,
-        freshRange = window,
+        visibleRange = 0..lastIndex,
+        freshRange = freshStart..lastIndex,
         measuredHeights = heightCache.heights,
         constraints = constraints,
         measurer = measurer,
         bufferSize = 0,
         getCachedWidth = getCachedWidth,
+        windowFilled = { index, heights ->
+            if (index < batchEnd && index < lastIndex) {
+                false
+            } else {
+                // Test coverage using actual row positions. Continue in the same pass without
+                // composing any item twice. Never advance just because a previous pass ran.
+                invalidatePositionCache()
+                positions = measureFlattenedGrid(enrichedItems, heights, constraints, density)
+                visitedEnd = index
+                val bottom = positions[anchorIndex].y.toLong() + anchorScrollOffset + constraints.maxHeight
+                batchSize *= 2
+                batchEnd = index + batchSize
+                index == lastIndex || (index - bufferSize downTo first).any { positions[it].y >= bottom }
+            }
+        },
     )
-
-    invalidatePositionCacheIfHeightsChanged(heightChanges)
-    val positions = measureFlattenedGrid(enrichedItems, itemHeights, constraints, density)
     return MeasurePassResult(placeables, itemHeights, heightChanges, positions, visitedEnd)
 }
 
