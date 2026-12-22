@@ -254,7 +254,8 @@ class AdaptiveGridState(
                     isLookingAhead = hasLookaheadOccurred,
                     visibleItemsStayedTheSame = true,
                 )
-                placementScopeInvalidator.invalidateScope()
+                // The next viewport can contain cells outside the composed window.
+                measurementScopeInvalidator.invalidateScope()
                 // Notify prefetch strategy of scroll (use distance directly, same as LazyGrid)
                 with(prefetchStrategy) {
                     prefetchScope.onScroll(distance, layoutInfo)
@@ -364,7 +365,8 @@ class AdaptiveGridState(
                     result.totalItemsCount
                 )
                 with(prefetchStrategy) {
-                    prefetchScope.onVisibleItemsUpdated(layoutInfo)
+                    // Reading layoutInfo here subscribes measurement to its own never-equal result.
+                    prefetchScope.onVisibleItemsUpdated(result.toLayoutInfo())
                 }
             }
 

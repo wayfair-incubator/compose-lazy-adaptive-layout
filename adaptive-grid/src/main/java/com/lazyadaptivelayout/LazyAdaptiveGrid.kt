@@ -320,6 +320,7 @@ fun <T> LazyAdaptiveGrid(
                 enrichedItems = enrichedItems,
                 heightCache = heightCache,
                 previousPositions = state._itemPositions,
+                anchorScrollOffset = currentFirstItemScrollOffset,
                 anchorIndex = currentFirstItemIndex,
                 constraints = constraints,
                 density = density,
@@ -607,6 +608,7 @@ internal fun <T> measureGridItems(
     bufferSize: Int,
     getCachedWidth: (GridItemConfig, Int, Int) -> Int,
     freshRange: IntRange = visibleRange,
+    windowFilled: (Int, List<Int>) -> Boolean = { _, _ -> false },
 ): Triple<List<Placeable?>, List<Int>, List<Pair<Int, Int>>> {
 
     val itemCount = layoutProvider.itemCount
@@ -671,6 +673,7 @@ internal fun <T> measureGridItems(
         }
 
         itemHeights[index] = itemHeight
+        if (windowFilled(index, itemHeights)) break
     }
     
     return Triple(placeables, itemHeights, heightChanges)

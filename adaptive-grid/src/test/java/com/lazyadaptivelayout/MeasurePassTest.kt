@@ -96,7 +96,7 @@ class MeasurePassTest {
         var positions: List<ItemPosition> = emptyList()
         var last: MeasurePassResult? = null
 
-        fun pass(test: MeasurePassTest, anchor: Int = 0): MeasurePassResult {
+        fun pass(test: MeasurePassTest, anchor: Int = 0, offset: Int = 0): MeasurePassResult {
             feed.beginPass()
             val result = measureWindow(
                 layoutProvider = feed.provider,
@@ -104,6 +104,7 @@ class MeasurePassTest {
                 heightCache = cache,
                 previousPositions = positions,
                 anchorIndex = anchor,
+                anchorScrollOffset = offset,
                 constraints = test.constraints,
                 density = test.density,
                 bufferSize = test.bufferSize,
@@ -139,53 +140,54 @@ class MeasurePassTest {
     // ------------------------------------------------------ the window
 
     @Test
-    fun calculateMeasureRange_startsBeforeTheAnchorAndReachesPastTheViewport() {
-        // viewport 1000 -> 20 items estimated, 3 viewports ahead = 60 items; the 1.0.0 minimum is 20 * 3.
-        assertEquals(0..60, calculateMeasureRange(0, itemCount = 500, bufferSize = 2, viewportHeight = 1000))
-        assertEquals(8..70, calculateMeasureRange(10, itemCount = 500, bufferSize = 2, viewportHeight = 1000))
+    fun firstPass_composesOnlyTheViewportAndNearbyItems() {
+        val feed = feedOf(300)
+        val result = Scroller(feed).pass(this)
+        assertTrue("measured ${feed.measured} items", feed.measured < 20)
+        assertEveryItemOnScreenHasAPlaceable(result, 0)
+        assertNotNull(result.placeables[5 + bufferSize])
+        assertNull(result.placeables[20])
     }
 
     @Test
-    fun calculateMeasureRange_followsTheLastMeasuredItem() {
-        assertEquals(0..160, calculateMeasureRange(0, itemCount = 500, bufferSize = 2, viewportHeight = 1000, lastMeasuredIndex = 100))
-    }
-
-    @Test
-    fun calculateMeasureRange_isClampedToTheList() {
-        assertEquals(0..29, calculateMeasureRange(0, itemCount = 30, bufferSize = 2, viewportHeight = 1000))
-        assertEquals(IntRange.EMPTY, calculateMeasureRange(0, itemCount = 0, bufferSize = 2, viewportHeight = 1000))
-    }
-
-    @Test
-    fun firstPass_measuresTheWholeWindowFresh_andABufferBehindIt() {
+    fun scrollOffsetMovesTheWindowEvenWhenTheAnchorIndexIsUnchanged() {
         val feed = feedOf(300)
         val scroller = Scroller(feed)
-
-        val result = scroller.pass(this)
-
-        // Window 0..60 is fresh and kept; the buffer after it is only measured for its height.
-        assertEquals(62, result.measuredEnd)
-        assertEquals(63, feed.measured)
-        assertNotNull(result.placeables[60])
-        assertNull(result.placeables[61])
-        assertEquals(63 * 200, result.positions[62].y + result.positions[62].height)
-    }
-
-    @Test
-    fun windowFollowsTheLastMeasuredItem_soContentScrolledIntoViewIsAlreadyMeasured() {
-        val feed = feedOf(300)
-        val scroller = Scroller(feed)
-        scroller.pass(this)
-
-        val second = scroller.pass(this)
-        // The last item with a height is 62, so the window now ends at 62 + 60 = 122 (+ buffer 2).
-        assertEquals(124, second.measuredEnd)
-
-        var offset = 0
-        while (offset < 120 * 200) {
-            assertEveryItemOnScreenHasAPlaceable(second, offset)
-            offset += 4000
+        for (offset in listOf(0, 4000, 24000, 24000, 4000, 0)) {
+            val result = scroller.pass(this, offset = offset)
+            assertNotNull(result.placeables[offset / 200])
+            assertEveryItemOnScreenHasAPlaceable(result, offset)
         }
+    }
+
+    @Test
+    fun repeatedMeasuresAtRest_doNotComposeTheEntireFeed() {
+        val feed = feedOf(300)
+        val scroller = Scroller(feed)
+        val ends = List(8) { scroller.pass(this).measuredEnd }
+        assertTrue("window ends at rest: $ends", ends.all { it <= ends.first() })
+        assertEveryItemOnScreenHasAPlaceable(scroller.last!!, 0)
+    }
+
+    @Test
+    fun emptyFirstBlock_doesNotKeepTheScrolledPrefixInComposition() {
+        val feed = feedOf(300)
+        feed.heights[0] = 0
+        val scroller = Scroller(feed)
+        scroller.pass(this, offset = 24000)
+        feed.measured = 0
+        val result = scroller.pass(this, offset = 24000)
+        assertTrue("measured ${feed.measured} items", feed.measured < 20)
+        assertEveryItemOnScreenHasAPlaceable(result, 24000)
+    }
+
+    @Test
+    fun shortRows_fillTheViewportWithoutMeasuringTheEntireFeed() {
+        val feed = feedOf(300, height = 20)
+        val result = Scroller(feed).pass(this)
+        assertNotNull(result.placeables[49])
+        assertNull(result.placeables.last())
+        assertEveryItemOnScreenHasAPlaceable(result, 0)
     }
 
     @Test
@@ -222,7 +224,7 @@ class MeasurePassTest {
         feed.measured = 0
         val result = scroller.pass(this, anchor = 150)
 
-        // Nothing before the window (items 0..147) is composed again; the window itself is measured fresh.
+        // Cached items before the window are reused. Unknown items are measured for height only.
         assertNull(result.placeables[100])
         assertNotNull(result.placeables[150])
         assertTrue("measured ${feed.measured} items", feed.measured <= 300 - 148)
@@ -247,7 +249,7 @@ class MeasurePassTest {
         val feed = feedOf(300)
         val scroller = Scroller(feed)
 
-        val result = scroller.pass(this)
+        val result = scroller.pass(this, offset = 3000)
 
         val bottom = result.positions.maxOf { it.y + it.height }
         assertTrue("content must reach the restored viewport, bottom=$bottom", bottom >= 3000 + viewportHeight)
@@ -281,7 +283,7 @@ class MeasurePassTest {
         val feed = Feed(heights)
         val scroller = Scroller(feed)
 
-        val result = scroller.pass(this)
+        val result = scroller.pass(this, offset = 1000)
 
         assertEquals(12, result.measuredEnd)
     }
@@ -294,7 +296,7 @@ class MeasurePassTest {
         val feed = Feed(MutableList(40) { if (it < 25) 200 else 0 })
         val scroller = Scroller(feed)
 
-        repeat(120) { scroller.settle(this) }
+        scroller.pass(this, offset = 4000)
         assertEquals(39, scroller.last!!.measuredEnd)
     }
 
@@ -308,7 +310,7 @@ class MeasurePassTest {
 
         // A visible block goes back to loading and collapses. Everything below moves up.
         feed.heights[10] = 0
-        val result = scroller.pass(this)
+        val result = scroller.pass(this, offset = 1900)
 
         assertEveryItemOnScreenHasAPlaceable(result, 1900)
         assertNotNull("item 19 is on screen", result.placeables[19])
@@ -347,8 +349,9 @@ class MeasurePassTest {
         scroller.settle(this)
 
         feed.heights[2] = 900
-        val result = scroller.pass(this)
-        assertEveryItemOnScreenHasAPlaceable(result, 2000)
+        val result = scroller.pass(this, offset = 1000)
+        assertEquals(900, result.positions[2].height)
+        assertEveryItemOnScreenHasAPlaceable(result, 1000)
     }
 
     // -------------------------------------------------- height cache
