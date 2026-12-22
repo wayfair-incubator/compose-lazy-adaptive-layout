@@ -54,7 +54,7 @@ val publishToMavenLocalOnly = gradle.startParameter.taskNames.any {
 }
 
 mavenPublishing {
-    coordinates("com.wayfair", "lazy-adaptive-grid", "1.1.0")
+    coordinates("com.wayfair", "lazy-adaptive-grid", "1.2.0")
  
     // Publish to Maven Central (Central Portal)
     publishToMavenCentral(automaticRelease = true, validateDeployment = false)
